@@ -9,9 +9,19 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QColor
 from PyQt5.QtCore import Qt, QTimer
 from trader_thread import TraderThread, STRATEGIES
+
+# 전략별 (컬럼3 헤더, 컬럼4 헤더)
+STRATEGY_COLS = {
+    "MA 이동평균":       ("MA7",    "MA30"),
+    "RSI":               ("RSI",    "-"),
+    "볼린저 밴드":        ("상단밴드", "하단밴드"),
+    "MACD + RSI":        ("MACD",   "RSI"),
+    "볼린저 밴드 + RSI":  ("하단밴드", "RSI"),
+}
 from coin_list_thread import CoinListThread
 from manual_order_dialog import ManualOrderDialog
 from portfolio_thread import PortfolioThread
+from history_thread import HistoryThread
 
 
 class _NumericItem(QTableWidgetItem):
@@ -31,7 +41,7 @@ class TraderWindow(QMainWindow):
         self.thread: TraderThread | None = None
         self._coin_thread: CoinListThread | None = None
         self._portfolio_thread: PortfolioThread | None = None
-        self._capacity_thread: PortfolioThread | None = None
+        self._history_thread: HistoryThread | None = None
         self._balance_thread: PortfolioThread | None = None
         self._all_tickers: list = []
         self._init_ui()
@@ -53,7 +63,7 @@ class TraderWindow(QMainWindow):
         tabs.addTab(self._build_trader_tab(),    "자동매매 (상위 10종목)")
         tabs.addTab(self._build_coin_list_tab(), "코인 목록")
         tabs.addTab(self._build_portfolio_tab(), "내 보유 코인")
-        tabs.addTab(self._build_capacity_tab(), "투자 여력")
+        tabs.addTab(self._build_history_tab(), "투자 이력")
         tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(tabs)
 
@@ -134,6 +144,7 @@ class TraderWindow(QMainWindow):
         self._strategy_combo = QComboBox()
         self._strategy_combo.addItems(STRATEGIES)
         self._strategy_combo.setMinimumWidth(160)
+        self._strategy_combo.currentIndexChanged.connect(self._on_strategy_changed)
         layout.addWidget(self._strategy_combo)
 
         layout.addStretch()
@@ -274,89 +285,44 @@ class TraderWindow(QMainWindow):
 
         return w
 
-    # ── Tab 4: Investment capacity ─────────────────────────────────────
+    # ── Tab 4: Trade history ───────────────────────────────────────────
 
-    def _build_capacity_tab(self) -> QWidget:
+    def _build_history_tab(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
         layout.setSpacing(8)
         layout.setContentsMargins(8, 8, 8, 8)
 
-        # 상단 컨트롤
         ctrl = QHBoxLayout()
-        self._cap_status_label = QLabel("투자 여력 탭을 열면 자동으로 조회합니다.")
-        self._cap_status_label.setStyleSheet("color: gray;")
-        ctrl.addWidget(self._cap_status_label)
+        self._hist_status_label = QLabel("투자 이력 탭을 열면 자동으로 조회합니다.")
+        self._hist_status_label.setStyleSheet("color: gray;")
+        ctrl.addWidget(self._hist_status_label)
         ctrl.addStretch()
-        self._cap_refresh_btn = QPushButton("새로고침")
-        self._cap_refresh_btn.setFixedWidth(90)
-        self._cap_refresh_btn.clicked.connect(self._refresh_capacity)
-        ctrl.addWidget(self._cap_refresh_btn)
+        self._hist_refresh_btn = QPushButton("새로고침")
+        self._hist_refresh_btn.setFixedWidth(90)
+        self._hist_refresh_btn.clicked.connect(self._refresh_history)
+        ctrl.addWidget(self._hist_refresh_btn)
         layout.addLayout(ctrl)
 
-        # 자산 현황
-        asset_group = QGroupBox("자산 현황")
-        ag = QVBoxLayout(asset_group)
-
-        def asset_row(label: str) -> QLabel:
-            row = QHBoxLayout()
-            row.addWidget(QLabel(label))
-            lbl = QLabel("-")
-            lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            lbl.setStyleSheet("font-weight: bold;")
-            row.addWidget(lbl)
-            ag.addLayout(row)
-            return lbl
-
-        self._cap_krw_label   = asset_row("KRW 잔고:")
-        self._cap_coin_label  = asset_row("코인 평가금액:")
-        self._cap_total_label = asset_row("총 자산:")
-
-        krw_bar_row = QHBoxLayout()
-        krw_bar_row.addWidget(QLabel("KRW 비중:"))
-        self._cap_krw_bar = QProgressBar()
-        self._cap_krw_bar.setRange(0, 100)
-        krw_bar_row.addWidget(self._cap_krw_bar)
-        ag.addLayout(krw_bar_row)
-
-        coin_bar_row = QHBoxLayout()
-        coin_bar_row.addWidget(QLabel("코인 비중:"))
-        self._cap_coin_bar = QProgressBar()
-        self._cap_coin_bar.setRange(0, 100)
-        coin_bar_row.addWidget(self._cap_coin_bar)
-        ag.addLayout(coin_bar_row)
-
-        layout.addWidget(asset_group)
-
-        # 투자 여력
-        invest_group = QGroupBox("투자 여력")
-        ig = QVBoxLayout(invest_group)
-        invest_man = self._invest_amount // 10_000
-        ig.addWidget(QLabel(f"1회 투자금액: {invest_man}만원  ({self._invest_amount:,}원)"))
-        self._cap_count_label = QLabel("추가 투자 가능: - 회")
-        self._cap_count_label.setStyleSheet("font-weight: bold; font-size: 13px;")
-        ig.addWidget(self._cap_count_label)
-        layout.addWidget(invest_group)
-
-        # 코인별 비중
-        alloc_group = QGroupBox("코인별 비중")
-        alg = QVBoxLayout(alloc_group)
-        self._cap_table = QTableWidget(0, 4)
-        self._cap_table.setHorizontalHeaderLabels(["코인", "비중", "평가금액 (KRW)", "수익률"])
-        self._cap_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self._cap_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self._cap_table.setAlternatingRowColors(True)
-        hdr = self._cap_table.horizontalHeader()
+        self._hist_table = QTableWidget(0, 6)
+        self._hist_table.setHorizontalHeaderLabels(
+            ["시간", "코인", "구분", "체결가격 (KRW)", "수량", "총금액 (KRW)"]
+        )
+        self._hist_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._hist_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self._hist_table.setAlternatingRowColors(True)
+        hdr = self._hist_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        alg.addWidget(self._cap_table)
-        layout.addWidget(alloc_group)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(4, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        layout.addWidget(self._hist_table)
 
-        self._cap_timer = QTimer(self)
-        self._cap_timer.setInterval(30_000)
-        self._cap_timer.timeout.connect(self._refresh_capacity)
+        self._hist_timer = QTimer(self)
+        self._hist_timer.setInterval(60_000)
+        self._hist_timer.timeout.connect(self._refresh_history)
 
         return w
 
@@ -367,7 +333,7 @@ class TraderWindow(QMainWindow):
     def _on_tab_changed(self, index: int):
         self._coin_timer.stop()
         self._pf_timer.stop()
-        self._cap_timer.stop()
+        self._hist_timer.stop()
         if index == 1:
             if not self._all_tickers:
                 self._refresh_coin_list()
@@ -376,8 +342,8 @@ class TraderWindow(QMainWindow):
             self._refresh_portfolio()
             self._pf_timer.start()
         elif index == 3:
-            self._refresh_capacity()
-            self._cap_timer.start()
+            self._refresh_history()
+            self._hist_timer.start()
 
     # ------------------------------------------------------------------
     # Coin list logic
@@ -480,76 +446,54 @@ class TraderWindow(QMainWindow):
         self._pf_status_label.setText(f"오류: {msg}")
 
     # ------------------------------------------------------------------
-    # Capacity logic
+    # History logic
     # ------------------------------------------------------------------
 
-    def _refresh_capacity(self):
-        if self._capacity_thread and self._capacity_thread.isRunning():
+    def _refresh_history(self):
+        if self._history_thread and self._history_thread.isRunning():
             return
-        self._cap_refresh_btn.setEnabled(False)
-        self._cap_status_label.setText("조회 중...")
-        self._capacity_thread = PortfolioThread(self._access_key, self._secret_key)
-        self._capacity_thread.portfolio_updated.connect(self._on_capacity_updated)
-        self._capacity_thread.error_occurred.connect(self._on_capacity_error)
-        self._capacity_thread.finished.connect(lambda: self._cap_refresh_btn.setEnabled(True))
-        self._capacity_thread.start()
+        self._hist_refresh_btn.setEnabled(False)
+        self._hist_status_label.setText("조회 중...")
+        self._history_thread = HistoryThread(self._access_key, self._secret_key)
+        self._history_thread.history_updated.connect(self._on_history_updated)
+        self._history_thread.error_occurred.connect(self._on_history_error)
+        self._history_thread.finished.connect(lambda: self._hist_refresh_btn.setEnabled(True))
+        self._history_thread.start()
 
-    def _on_capacity_updated(self, rows: list, krw_free: float):
-        total_coin = sum(r["value_krw"] for r in rows)
-        total = krw_free + total_coin
+    def _on_history_updated(self, rows: list):
+        self._hist_table.setRowCount(len(rows))
 
-        self._cap_krw_label.setText(f"{krw_free:,.0f} KRW")
-        self._cap_coin_label.setText(f"{total_coin:,.0f} KRW")
-        self._cap_total_label.setText(f"{total:,.0f} KRW")
+        def right(text: str) -> QTableWidgetItem:
+            it = QTableWidgetItem(text)
+            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            return it
 
-        if total > 0:
-            krw_pct  = int(krw_free   / total * 100)
-            coin_pct = int(total_coin / total * 100)
-        else:
-            krw_pct = coin_pct = 0
+        def center(text: str) -> QTableWidgetItem:
+            it = QTableWidgetItem(text)
+            it.setTextAlignment(Qt.AlignCenter)
+            return it
 
-        self._cap_krw_bar.setValue(krw_pct)
-        self._cap_krw_bar.setFormat(f"{krw_pct}%  ({krw_free:,.0f} KRW)")
-        self._cap_coin_bar.setValue(coin_pct)
-        self._cap_coin_bar.setFormat(f"{coin_pct}%  ({total_coin:,.0f} KRW)")
-
-        count = int(krw_free // self._invest_amount)
-        self._cap_count_label.setText(
-            f"추가 투자 가능: {count}회  "
-            f"({krw_free:,.0f} ÷ {self._invest_amount:,.0f})"
-        )
-
-        self._cap_table.setRowCount(len(rows))
         for row, d in enumerate(rows):
-            pct  = (d["value_krw"] / total * 100) if total > 0 else 0.0
-            rate = d["profit_rate"]
-            color = "#c0392b" if rate >= 0 else "#2980b9"
-            sign  = "+" if rate >= 0 else ""
+            color = "#c0392b" if d["side"] == "매수" else "#2980b9"
 
-            self._cap_table.setItem(row, 0, QTableWidgetItem(d["coin"]))
+            self._hist_table.setItem(row, 0, center(d["datetime"]))
+            self._hist_table.setItem(row, 1, center(d["coin"]))
 
-            bar = QProgressBar()
-            bar.setRange(0, 100)
-            bar.setValue(int(pct))
-            bar.setFormat(f"{pct:.1f}%")
-            self._cap_table.setCellWidget(row, 1, bar)
+            side_item = center(d["side"])
+            side_item.setForeground(QColor(color))
+            self._hist_table.setItem(row, 2, side_item)
 
-            val_item = QTableWidgetItem(f"{d['value_krw']:,.0f}")
-            val_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self._cap_table.setItem(row, 2, val_item)
-
-            rate_item = QTableWidgetItem(f"{sign}{rate:.2f}%")
-            rate_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            rate_item.setForeground(QColor(color))
-            self._cap_table.setItem(row, 3, rate_item)
+            self._hist_table.setItem(row, 3, right(f"{d['price']:,.0f}"))
+            self._hist_table.setItem(row, 4, right(f"{d['volume']:.8f}"))
+            self._hist_table.setItem(row, 5, right(f"{d['total']:,.0f}"))
 
         ts = datetime.now().strftime("%H:%M:%S")
-        self._cap_status_label.setText(
-            f"보유 {len(rows)}종목  •  마지막 업데이트: {ts}  •  30초마다 자동 갱신"
+        self._hist_status_label.setText(
+            f"최근 {len(rows)}건  •  마지막 업데이트: {ts}  •  1분마다 자동 갱신"
         )
 
-    def _on_capacity_error(self, msg: str):
-        self._cap_status_label.setText(f"오류: {msg}")
+    def _on_history_error(self, msg: str):
+        self._hist_status_label.setText(f"오류: {msg}")
 
     def _on_portfolio_double_clicked(self, row: int, _col: int):
         coin_item  = self._pf_table.item(row, 0)
@@ -616,6 +560,12 @@ class TraderWindow(QMainWindow):
 
         self.coin_table.setSortingEnabled(True)
 
+    def _on_strategy_changed(self):
+        strategy = self._strategy_combo.currentText()
+        col3_hdr, col4_hdr = STRATEGY_COLS.get(strategy, ("MA7", "MA30"))
+        self.coin_status_table.setHorizontalHeaderItem(3, QTableWidgetItem(col3_hdr))
+        self.coin_status_table.setHorizontalHeaderItem(4, QTableWidgetItem(col4_hdr))
+
     # ------------------------------------------------------------------
     # Balance refresh
     # ------------------------------------------------------------------
@@ -670,11 +620,17 @@ class TraderWindow(QMainWindow):
         self._strategy_combo.setEnabled(True)
 
     def _on_coins_updated(self, coin_data: list):
+        strategy = self._strategy_combo.currentText()
+        col3_hdr, col4_hdr = STRATEGY_COLS.get(strategy, ("MA7", "MA30"))
+        hdr = self.coin_status_table.horizontalHeader()
+        self.coin_status_table.setHorizontalHeaderItem(3, QTableWidgetItem(col3_hdr))
+        self.coin_status_table.setHorizontalHeaderItem(4, QTableWidgetItem(col4_hdr))
+
         self.coin_status_table.setRowCount(len(coin_data))
         signal_map = {
-            "BULLISH": ("MA7>MA30 ▲", "#c0392b"),
-            "BEARISH": ("MA7<MA30 ▼", "#2980b9"),
-            "NEUTRAL": ("중립",        "#888888"),
+            "BULLISH": ("매수 ▲", "#c0392b"),
+            "BEARISH": ("매도 ▼", "#2980b9"),
+            "NEUTRAL": ("중립",   "#888888"),
         }
 
         def center_item(text: str) -> QTableWidgetItem:
@@ -687,6 +643,30 @@ class TraderWindow(QMainWindow):
             item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             return item
 
+        def indicator_vals(d: dict, strategy: str) -> tuple[str, str]:
+            if strategy == "MA 이동평균":
+                return (
+                    f"{d['ma7']:,.0f}"  if d.get("ma7")  else "-",
+                    f"{d['ma30']:,.0f}" if d.get("ma30") else "-",
+                )
+            elif strategy == "RSI":
+                return f"{d['rsi']:.1f}" if d.get("rsi") else "-", "-"
+            elif strategy == "볼린저 밴드":
+                return (
+                    f"{d['bb_upper']:,.0f}" if d.get("bb_upper") else "-",
+                    f"{d['bb_lower']:,.0f}" if d.get("bb_lower") else "-",
+                )
+            elif strategy == "MACD + RSI":
+                macd_val = f"{d['macd']:.4f}" if d.get("macd") is not None else "-"
+                rsi_val  = f"{d['rsi']:.1f}"  if d.get("rsi")  else "-"
+                return macd_val, rsi_val
+            elif strategy == "볼린저 밴드 + RSI":
+                return (
+                    f"{d['bb_lower']:,.0f}" if d.get("bb_lower") else "-",
+                    f"{d['rsi']:.1f}"       if d.get("rsi")      else "-",
+                )
+            return "-", "-"
+
         for row, d in enumerate(coin_data):
             held_item = center_item("●" if d.get("held") else "")
             if d.get("held"):
@@ -695,8 +675,10 @@ class TraderWindow(QMainWindow):
 
             self.coin_status_table.setItem(row, 1, QTableWidgetItem(d["coin"]))
             self.coin_status_table.setItem(row, 2, right_item(f"{d['price']:,.0f}"))
-            self.coin_status_table.setItem(row, 3, right_item(f"{d['ma7']:,.0f}" if d["ma7"] else "-"))
-            self.coin_status_table.setItem(row, 4, right_item(f"{d['ma30']:,.0f}" if d["ma30"] else "-"))
+
+            val3, val4 = indicator_vals(d, strategy)
+            self.coin_status_table.setItem(row, 3, right_item(val3))
+            self.coin_status_table.setItem(row, 4, right_item(val4))
 
             sig_text, sig_color = signal_map.get(d["signal"], ("알 수 없음", "gray"))
             sig_item = center_item(sig_text)
@@ -743,13 +725,13 @@ class TraderWindow(QMainWindow):
     def closeEvent(self, event):
         self._coin_timer.stop()
         self._pf_timer.stop()
-        self._cap_timer.stop()
+        self._hist_timer.stop()
         if self._coin_thread and self._coin_thread.isRunning():
             self._coin_thread.wait(2000)
         if self._portfolio_thread and self._portfolio_thread.isRunning():
             self._portfolio_thread.wait(2000)
-        if self._capacity_thread and self._capacity_thread.isRunning():
-            self._capacity_thread.wait(2000)
+        if self._history_thread and self._history_thread.isRunning():
+            self._history_thread.wait(2000)
         if self._balance_thread and self._balance_thread.isRunning():
             self._balance_thread.wait(2000)
         if self.thread and self.thread.isRunning():

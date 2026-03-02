@@ -227,17 +227,24 @@ class TraderThread(QThread):
                 df["bb_upper"] = bb_mid + 2 * bb_std
                 df["bb_lower"] = bb_mid - 2 * bb_std
 
-                signal    = self._detect_signal(df)
-                last_ma7  = df["ma7"].iloc[-1]
-                last_ma30 = df["ma30"].iloc[-1]
+                signal = self._detect_signal(df)
+
+                def _f(val):
+                    return float(val) if not pd.isna(val) else 0.0
+
                 return {
-                    "symbol":   symbol,
-                    "coin":     symbol.replace("/KRW", ""),
-                    "price":    float(df["close"].iloc[-1]),
-                    "ma7":      float(last_ma7)  if not pd.isna(last_ma7)  else 0.0,
-                    "ma30":     float(last_ma30) if not pd.isna(last_ma30) else 0.0,
-                    "signal":   signal,
-                    "vol_rank": vol_rank,
+                    "symbol":      symbol,
+                    "coin":        symbol.replace("/KRW", ""),
+                    "price":       float(df["close"].iloc[-1]),
+                    "ma7":         _f(df["ma7"].iloc[-1]),
+                    "ma30":        _f(df["ma30"].iloc[-1]),
+                    "rsi":         _f(df["rsi"].iloc[-1]),
+                    "macd":        _f(df["macd"].iloc[-1]),
+                    "macd_signal": _f(df["macd_signal"].iloc[-1]),
+                    "bb_upper":    _f(df["bb_upper"].iloc[-1]),
+                    "bb_lower":    _f(df["bb_lower"].iloc[-1]),
+                    "signal":      signal,
+                    "vol_rank":    vol_rank,
                 }
             except ccxt.RateLimitExceeded:
                 wait = (attempt + 1) * 3
